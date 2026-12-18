@@ -114,7 +114,7 @@ function upstream(t: import("node:test").TestContext) {
 }
 
 test("accepted gift sends escaped email and a replay returns the same reference", async (t) => {
-  const { post, sqlite } = setup();
+  const { post, form, sqlite } = setup();
   t.after(() => sqlite.close());
   const { messages } = upstream(t);
   const result = await post();
@@ -123,6 +123,9 @@ test("accepted gift sends escaped email and a replay returns the same reference"
   const receipt = await result.json();
   assert.match(receipt.reference, /^MPD-[A-F0-9]{16}$/);
   assert.deepEqual(await (await post()).json(), receipt);
+  const conflict = await post({ ...form, firstName: "Different" });
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { ok: false, error: "submission_conflict" });
   assert.equal(messages.length, 1);
   assert.deepEqual(messages[0].sender, {
     name: "iThemba Kuluntu",

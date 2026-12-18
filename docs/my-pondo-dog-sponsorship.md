@@ -45,14 +45,15 @@ registration. Brevo accepts the email before the API reports success.
 
 Errors return a JSON object such as `{"ok":false,"error":"validation"}`.
 
-| HTTP | Error                | Meaning                                                                     |
-| ---- | -------------------- | --------------------------------------------------------------------------- |
-| 400  | `validation`         | Invalid JSON, content type or registration fields                           |
-| 403  | `security`           | Origin, preflight or Turnstile verification rejected                        |
-| 405  | `method`             | Unsupported HTTP method                                                     |
-| 409  | `submission_pending` | Submission in progress or delivery status uncertain                         |
-| 413  | `too_large`          | Body exceeds 8 KiB                                                          |
-| 503  | `service`            | Email or registration state could not be confirmed, or a binding is missing |
+| HTTP | Error                 | Meaning                                                                                 |
+| ---- | --------------------- | --------------------------------------------------------------------------------------- |
+| 400  | `validation`          | Invalid JSON, content type or registration fields                                       |
+| 403  | `security`            | Origin, preflight or Turnstile verification rejected                                    |
+| 405  | `method`              | Unsupported HTTP method                                                                 |
+| 409  | `submission_pending`  | Submission in progress or delivery status uncertain                                     |
+| 409  | `submission_conflict` | The ID is already associated with different details or the Turnstile secret has rotated |
+| 413  | `too_large`           | Body exceeds 8 KiB                                                                      |
+| 503  | `service`             | Email or registration state could not be confirmed, or a binding is missing             |
 
 Keep the sponsor on the form after an error. Retry with the same ID and a fresh token after a temporary error. For a persistent 409, direct the sponsor to support. Support can inspect the row and check the reference against Brevo's transactional activity before deciding whether to mark it accepted or release it for retry. Ambiguous failures retain their claim to prevent another email from being sent automatically.
 
@@ -60,7 +61,7 @@ Keep the sponsor on the form after an error. Retry with the same ID and a fresh 
 
 Apply [migration 0003](../migrations/0003_sponsorship_submissions.sql) to the D1 database behind
 `DONATIONS_DB` before sending traffic to the endpoint. It creates a standalone table for
-submission IDs, references, state and timestamps. Confirm `BREVO_API_KEY` and
+submission IDs, references, keyed payload fingerprints, state and timestamps. Coordinate Turnstile secret rotation with support because it invalidates fingerprint checks for old IDs. Confirm `BREVO_API_KEY` and
 `TURNSTILE_SECRET_KEY` remain bound to the deployed Worker version and that the
 existing Turnstile widget allows `mypondodog.ithembakuluntu.org`.
 If the microsite has a Content Security Policy, allow its connection to

@@ -10,6 +10,7 @@ import {
   verifyTurnstile,
 } from "./forms.server.ts";
 import type { DonationDatabase } from "./donations.server.ts";
+import { hmac } from "./stripe-security.server.ts";
 
 const HOSTNAME = "mypondodog.ithembakuluntu.org";
 const ORIGIN = `https://${HOSTNAME}`;
@@ -163,7 +164,7 @@ async function readBoundedJson(request: Request): Promise<unknown> {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)));
 }
 
-type Submission = { reference: string; state: "pending" | "accepted" };
+type Submission = { reference: string; fingerprint: string; state: "pending" | "accepted" };
 
 export async function handleSponsorshipRequest(request: Request, env: unknown): Promise<Response> {
   const headers = new Headers({ Vary: "Origin", "Cache-Control": "no-store" });
@@ -204,7 +205,8 @@ export async function handleSponsorshipRequest(request: Request, env: unknown): 
   const registration = parseRegistration(payload);
   if (!registration) return failure(400, "validation");
   const db = (env as { DONATIONS_DB?: DonationDatabase } | undefined)?.DONATIONS_DB;
-  if (!db || !process.env.BREVO_API_KEY || !process.env.TURNSTILE_SECRET_KEY) {
+  const turnstileSecret = process.env.TURNSTILE_SECRET_KEY;
+  if (!db || !process.env.BREVO_API_KEY || !turnstileSecret) {
     return failure(503, "service");
   }
 
@@ -223,17 +225,25 @@ export async function handleSponsorshipRequest(request: Request, env: unknown): 
     .toUpperCase()}`;
   const success = (reference: string) => Response.json({ ok: true, reference }, { headers });
   try {
+    const fingerprint = await hmac(
+      turnstileSecret,
+      JSON.stringify(["sponsorship-v1", id, registration.details]),
+    );
     const claimed = await db
       .prepare(
-        "INSERT INTO sponsorship_submissions (submission_id, reference, state, created_at) VALUES (?, ?, 'pending', ?) ON CONFLICT(submission_id) DO NOTHING RETURNING reference",
+        "INSERT INTO sponsorship_submissions (submission_id, reference, fingerprint, state, created_at) VALUES (?, ?, ?, 'pending', ?) ON CONFLICT(submission_id) DO NOTHING RETURNING reference",
       )
-      .bind(id, reference, Date.now())
+      .bind(id, reference, fingerprint, Date.now())
       .first<{ reference: string }>();
     if (!claimed) {
       const existing = await db
-        .prepare("SELECT reference, state FROM sponsorship_submissions WHERE submission_id = ?")
+        .prepare(
+          "SELECT reference, fingerprint, state FROM sponsorship_submissions WHERE submission_id = ?",
+        )
         .bind(id)
         .first<Submission>();
+      if (existing && existing.fingerprint !== fingerprint)
+        return failure(409, "submission_conflict");
       return existing?.state === "accepted"
         ? success(existing.reference)
         : failure(409, "submission_pending");
