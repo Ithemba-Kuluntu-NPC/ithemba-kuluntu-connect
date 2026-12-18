@@ -2,7 +2,7 @@ name: Apply sponsorship migration to live D1
 on:
   push:
     branches: [codex/sponsorship-release-operations]
-    paths: [.github/workflows/sponsorship-release-operations.yml, scripts/migrate-sponsorship-live.mjs]
+    paths: [.github/workflows/sponsorship-release-operations.yml, scripts/migrate-sponsorship-live.mjs, scripts/check-sponsorship-live.mjs]
 permissions:
   contents: read
 concurrency:
@@ -28,3 +28,17 @@ jobs:
         env:
           D1_CONNECTION: ${{ secrets.CLOUDFLARE_D1_STAGING }}
         run: node scripts/migrate-sponsorship-live.mjs
+  verify:
+    if: github.repository == 'Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect' && github.event.head_commit.message == 'Verify released sponsorship endpoint without email'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-sponsorship-live.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - run: node scripts/check-sponsorship-live.mjs
