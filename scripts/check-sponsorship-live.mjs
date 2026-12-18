@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
+process.on("uncaughtException", (error) => {
+  const line = error.stack?.split("\n").find((entry) => entry.includes("check-sponsorship-live.mjs:"));
+  const location = line?.match(/check-sponsorship-live\.mjs:(\d+)/)?.[1] ?? "";
+  console.error(`::error file=scripts/check-sponsorship-live.mjs,line=${location}::Production smoke check failed`);
+  process.exitCode = 1;
+});
 const base = "https://ithembakuluntu.org";
 const microsite = "https://mypondodog.ithembakuluntu.org";
 const sponsor = "/api/sponsorship";

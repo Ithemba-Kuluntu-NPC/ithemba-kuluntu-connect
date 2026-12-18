@@ -2,14 +2,14 @@ name: Apply sponsorship migration to live D1
 on:
   push:
     branches: [codex/sponsorship-release-operations]
-    paths: [.github/workflows/sponsorship-release-operations.yml, scripts/migrate-sponsorship-live.mjs, scripts/check-sponsorship-live.mjs]
+    paths: [.github/workflows/sponsorship-release-operations.yml, scripts/migrate-sponsorship-live.mjs, scripts/check-sponsorship-live.mjs, scripts/activate-sponsorship-live.mjs]
 permissions:
   contents: read
-concurrency:
-  group: donations-production-database
-  cancel-in-progress: false
 jobs:
   migrate:
+    concurrency:
+      group: donations-production-database
+      cancel-in-progress: false
     if: github.repository == 'Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect' && github.event.head_commit.message == 'Apply approved sponsorship migration 0003'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -42,3 +42,29 @@ jobs:
         with:
           node-version: "24"
       - run: node scripts/check-sponsorship-live.mjs
+  activate:
+    concurrency:
+      group: sponsorship-production-activation
+      cancel-in-progress: false
+    if: github.repository == 'Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect' && github.event.head_commit.message == 'Activate verified sponsorship Worker version'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/activate-sponsorship-live.mjs
+            scripts/check-sponsorship-live.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Activate reviewed version if automatic deployment has not completed
+        env:
+          WORKER_CONNECTION: ${{ secrets.CLOUDFLARE_WORKER_STAGING_TOKEN }}
+          D1_CONNECTION: ${{ secrets.CLOUDFLARE_D1_STAGING }}
+          REPO_TOKEN: ${{ github.token }}
+        run: node scripts/activate-sponsorship-live.mjs
+      - name: Verify live routes without sending email
+        run: node scripts/check-sponsorship-live.mjs
