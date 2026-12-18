@@ -46,7 +46,7 @@ jobs:
     concurrency:
       group: sponsorship-production-activation
       cancel-in-progress: false
-    if: github.repository == 'Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect' && github.event.head_commit.message == 'Activate verified sponsorship Worker version'
+    if: github.repository == 'Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect' && github.event.head_commit.message == 'Audit active sponsorship Worker version'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -60,11 +60,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "24"
-      - name: Activate reviewed version if automatic deployment has not completed
+      - name: Read active production Worker version
         env:
           WORKER_CONNECTION: ${{ secrets.CLOUDFLARE_WORKER_STAGING_TOKEN }}
           D1_CONNECTION: ${{ secrets.CLOUDFLARE_D1_STAGING }}
           REPO_TOKEN: ${{ github.token }}
-        run: node scripts/activate-sponsorship-live.mjs
+        run: node scripts/activate-sponsorship-live.mjs --audit
       - name: Verify live routes without sending email
         run: node scripts/check-sponsorship-live.mjs

@@ -38,6 +38,16 @@ try {
   assert.equal(process.env.GITHUB_REPOSITORY, "Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect");
   assert.equal(process.env.GITHUB_REF, "refs/heads/codex/sponsorship-release-operations");
   assert.ok(token?.length > 20 && d1.accountId === account && d1.apiToken?.length > 20);
+  if (process.argv.includes("--audit")) {
+    stage = "production version audit";
+    const versions = await active();
+    assert.equal(versions.length, 1);
+    assert.equal(versions[0].percentage, 100);
+    assert.match(versions[0].version_id, /^[a-f0-9-]{36}$/);
+    assert.ok(hasSponsorship(await endpoint()));
+    console.log(`::notice::Production Worker version ${versions[0].version_id} serves 100% of traffic and responds to sponsorship preflight.`);
+    process.exit(0);
+  }
   stage = "automatic deployment probe";
   if (hasSponsorship(await endpoint())) {
     console.log("Production already serves sponsorship. No deployment needed.");
