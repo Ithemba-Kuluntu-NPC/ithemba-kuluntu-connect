@@ -1,0 +1,30 @@
+name: Apply sponsorship migration to live D1
+on:
+  push:
+    branches: [codex/sponsorship-release-operations]
+    paths: [.github/workflows/sponsorship-release-operations.yml, scripts/migrate-sponsorship-live.mjs]
+permissions:
+  contents: read
+concurrency:
+  group: donations-production-database
+  cancel-in-progress: false
+jobs:
+  migrate:
+    if: github.repository == 'Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect' && github.event.head_commit.message == 'Apply approved sponsorship migration 0003'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/migrate-sponsorship-live.mjs
+            migrations/0003_sponsorship_submissions.sql
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Verify target and apply only 0003
+        env:
+          D1_CONNECTION: ${{ secrets.CLOUDFLARE_D1_STAGING }}
+        run: node scripts/migrate-sponsorship-live.mjs
