@@ -1,4 +1,5 @@
 import "./lib/error-capture";
+import { handleSponsorshipRequest } from "./lib/sponsorship.server.ts";
 import { handlePayPalRequest } from "./lib/paypal.server";
 import { handleDonationRequest } from "./lib/donations.server";
 
@@ -70,6 +71,11 @@ async function normalizeCatastrophicSsrResponse(response: Response): Promise<Res
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
+    if (new URL(request.url).pathname === "/api/sponsorship") {
+      const runtime = (request as Request & { runtime?: { cloudflare?: { env?: unknown } } })
+        .runtime;
+      return handleSponsorshipRequest(request, env ?? runtime?.cloudflare?.env);
+    }
     if (new URL(request.url).pathname.startsWith("/api/paypal/")) {
       const runtime = (request as Request & { runtime?: { cloudflare?: { env?: unknown } } })
         .runtime;

@@ -1,8 +1,10 @@
+/// <reference types="node" />
+
 const BREVO_CONTACTS_URL = "https://api.brevo.com/v3/contacts";
-const BREVO_EMAIL_URL = "https://api.brevo.com/v3/smtp/email";
+export const BREVO_EMAIL_URL = "https://api.brevo.com/v3/smtp/email";
 const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const NEWSLETTER_LIST_ID = 4;
-const CONTACT_EMAIL = "info@ithembakuluntu.org";
+export const CONTACT_EMAIL = "info@ithembakuluntu.org";
 
 const EMAIL_MAX = 254;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -11,27 +13,28 @@ type JsonObject = Record<string, unknown>;
 
 export type FormResult = { ok: true } | { ok: false; kind: "validation" | "security" | "service" };
 
-function isObject(value: unknown): value is JsonObject {
+export function isObject(value: unknown): value is JsonObject {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function hasOnlyKeys(value: JsonObject, keys: string[]): boolean {
+export function hasOnlyKeys(value: JsonObject, keys: string[]): boolean {
   const allowed = new Set(keys);
   return Object.keys(value).every((key) => allowed.has(key));
 }
 
-function stringWithin(value: unknown, max: number, required = false): value is string {
+export function stringWithin(value: unknown, max: number, required = false): value is string {
   return typeof value === "string" && value.length <= max && (!required || value.trim().length > 0);
 }
 
-function validEmail(value: string): boolean {
+export function validEmail(value: string): boolean {
   return value.length <= EMAIL_MAX && EMAIL_PATTERN.test(value);
 }
 
-async function verifyTurnstile(
+export async function verifyTurnstile(
   token: string,
-  expectedAction: "newsletter" | "contact",
+  expectedAction: "newsletter" | "contact" | "sponsorship",
   remoteIp?: string,
+  expectedHostname?: string,
 ): Promise<boolean> {
   // Read per request: Cloudflare exposes Worker bindings through process.env
   // when nodejs_compat is enabled. Module-scope reads would miss request bindings.
@@ -47,18 +50,31 @@ async function verifyTurnstile(
     const response = await fetch(TURNSTILE_VERIFY_URL, { method: "POST", body });
     if (!response.ok) return false;
     const result: unknown = await response.json();
-    return isObject(result) && result.success === true && result.action === expectedAction;
+    return (
+      isObject(result) &&
+      result.success === true &&
+      result.action === expectedAction &&
+      (expectedHostname === undefined || result.hostname === expectedHostname)
+    );
   } catch {
     return false;
   }
 }
 
 async function brevoRequest(url: string, payload: JsonObject): Promise<boolean> {
+  return (await postToBrevo(url, payload))?.ok === true;
+}
+
+export async function postToBrevo(
+  url: string,
+  payload: JsonObject,
+  signal?: AbortSignal,
+): Promise<Response | null> {
   const apiKey = process.env.BREVO_API_KEY;
-  if (!apiKey) return false;
+  if (!apiKey) return null;
 
   try {
-    const response = await fetch(url, {
+    return await fetch(url, {
       method: "POST",
       headers: {
         accept: "application/json",
@@ -66,14 +82,14 @@ async function brevoRequest(url: string, payload: JsonObject): Promise<boolean> 
         "content-type": "application/json",
       },
       body: JSON.stringify(payload),
+      ...(signal ? { signal } : {}),
     });
-    return response.ok;
   } catch {
-    return false;
+    return null;
   }
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
