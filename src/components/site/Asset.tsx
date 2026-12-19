@@ -11,6 +11,8 @@ import * as Icons from "lucide-react";
  */
 export function SmartImage({
   src,
+  srcSet,
+  sizes,
   label,
   className = "",
   imgClassName = "",
@@ -22,6 +24,8 @@ export function SmartImage({
   children,
 }: {
   src: string;
+  srcSet?: string;
+  sizes?: string;
   label: string;
   className?: string;
   imgClassName?: string;
@@ -59,6 +63,8 @@ export function SmartImage({
     <div className={`relative overflow-hidden ${rounded} ${className}`}>
       <img
         src={src}
+        srcSet={srcSet}
+        sizes={sizes}
         alt={label}
         className={`h-full w-full object-cover ${imgClassName}`}
         style={objectPosition ? { objectPosition } : undefined}

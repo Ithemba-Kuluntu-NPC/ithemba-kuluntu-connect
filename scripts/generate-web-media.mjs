@@ -48,10 +48,27 @@ for (const [source, filename, maxLongEdge] of jpegJobs) {
     .toFile(destination);
 }
 
+const sponsorshipPhotos = [
+  ["01-welpen", "puppies"],
+  ["02-hund-portrait", "white-dog"],
+  ["03-rudel-fuetterung", "feeding"],
+  ["04-welpe-vertrauen", "resting-puppy"],
+];
+
+for (const [source, name] of sponsorshipPhotos) {
+  for (const width of [480, 960]) {
+    const photo = sharp(`public/assets/photos/projects/pondodogs/sponsorship/${source}.webp`)
+      .autoOrient()
+      .resize({ width, withoutEnlargement: true });
+    if (name === "resting-puppy") photo.flop(); // Correct mirrored shirt lettering.
+    await photo.webp({ quality: 85 }).toFile(path.join(outputDirectory, `pondo-sponsorship-${name}-${width}.webp`));
+  }
+}
+
 await sharp("public/assets/logos/pondo-dogs-logo.png")
   .autoOrient()
   .resize({ width: 512, height: 512, fit: "inside", withoutEnlargement: true })
   .png({ compressionLevel: 9, palette: false })
   .toFile(path.join(outputDirectory, "pondo-dogs-logo-web.png"));
 
-console.log(`Generated ${jpegJobs.length + 1} Phase 1 media derivatives in ${outputDirectory}.`);
+console.log(`Generated ${jpegJobs.length + sponsorshipPhotos.length * 2 + 1} Phase 1 media derivatives in ${outputDirectory}.`);
