@@ -74,13 +74,24 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     const path = new URL(request.url).pathname;
     if (path === "/admin/sponsorships" || path === "/api/sponsorship/status") {
-      const runtime = (request as Request & { runtime?: { cloudflare?: { env?: unknown } } })
-        .runtime;
-      const bindings = (env ?? runtime?.cloudflare?.env) as Parameters<
+      type Context = { waitUntil?(promise: Promise<void>): void };
+      const runtime = request as Request & {
+        runtime?: { cloudflare?: { env?: unknown; context?: Context } };
+        waitUntil?: Context["waitUntil"];
+      };
+      const bindings = (env ?? runtime.runtime?.cloudflare?.env) as Parameters<
         typeof handleSponsorshipAdmin
       >[1];
       return path === "/admin/sponsorships"
-        ? handleSponsorshipAdmin(request, bindings)
+        ? handleSponsorshipAdmin(
+            request,
+            bindings,
+            (ctx as Context | undefined)?.waitUntil?.bind(ctx) ??
+              runtime.waitUntil?.bind(request) ??
+              runtime.runtime?.cloudflare?.context?.waitUntil?.bind(
+                runtime.runtime.cloudflare.context,
+              ),
+          )
         : handleSponsorshipStatus(request, bindings);
     }
     if (path === "/api/sponsorship") {
