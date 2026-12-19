@@ -134,8 +134,7 @@ async function smoke() {
   for (let i = 0; i < 5; i++) {
     const r = await call("/admin/sponsorships");
     anonymous = await r.text();
-    if ((r.status === 503 && anonymous.includes("Staff sign-in unavailable")) ||
-        (r.status === 200 && anonymous.includes("Send sign-in code"))) break;
+    if (r.status === 200 && anonymous.includes("Send sign-in code")) break;
     if (i < 4) await new Promise((resolve) => setTimeout(resolve, 2500));
     else assert.fail();
   }
@@ -144,7 +143,13 @@ async function smoke() {
     Origin: microsite, "Content-Type":"application/x-www-form-urlencoded",
   }, body: "action=logout"});
   assert.equal(denied.status, 403);
-  console.log("::notice::Anonymous admin request reveals no registration data and cross-origin write is rejected.");
+  const noMail = await call("/admin/sponsorships", {method:"POST", headers:{
+    Origin: site, "Content-Type":"application/x-www-form-urlencoded",
+  }, body: "action=request-code"});
+  assert.equal(noMail.status, 200);
+  assert.match(await noMail.text(), /If your address is eligible/);
+  assert.match(noMail.headers.get("set-cookie") ?? "", /__Host-pondo-code=.*Secure; HttpOnly; SameSite=Strict/);
+  console.log("::notice::Admin login available. Anonymous requests reveal no data, cross-origin writes are rejected, and an empty address receives the generic response without email.");
   stage = "existing registration";
   const preflight = await call("/api/sponsorship", { method: "OPTIONS", headers: { Origin: microsite, "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type" } });
   assert.equal(preflight.status, 204);
@@ -159,29 +164,32 @@ async function smoke() {
   }
   console.log("::notice::Donation page, Stripe live config and PayPal production config passed.");
 }
-async function provisionKey() {
+async function provisionAuthentication() {
   const key = "SPONSOR_AUTH_SECRET";
+  const allowlist = "SPONSOR_ADMIN_EMAILS";
   const before = await active();
   const original = await cf(worker + "/versions/" + before[0].version_id, workerToken);
   const previousBindings = bindings(original);
   if (!previousBindings.some(({name}) => name === key)) {
-    try {
-      assert.deepEqual(await active(), before);
-      await cf(worker + "/secrets", workerToken, {
-        name: key, text: randomBytes(32).toString("hex"), type: "secret_text",
-      }, "PUT");
-    } catch (error) {
-      console.log(`::notice::Could not provision the Worker auth secret automatically${/^Cloudflare HTTP \d+$/.test(error.message) ? " (" + error.message + ")" : ""}.`);
-    }
+    assert.deepEqual(await active(), before);
+    await cf(worker + "/secrets", workerToken, {
+      name: key, text: randomBytes(32).toString("hex"), type: "secret_text",
+    }, "PUT");
   }
+  await cf(worker + "/secrets", workerToken, {
+    name: allowlist, text: "info@ithembakuluntu.org", type: "secret_text",
+  }, "PUT");
   const current = await active();
   assert.equal(current.length, 1);
   assert.equal(current[0].percentage, 100);
+  if (promoted) promoted.candidate = current[0].version_id;
   const version = await cf(worker + "/versions/" + current[0].version_id, workerToken);
   const available = bindings(version);
-  assert.deepEqual(available.filter(({name}) => name !== key), previousBindings.filter(({name}) => name !== key));
+  const unrelated = ({name}) => name !== key && name !== allowlist;
+  assert.deepEqual(available.filter(unrelated), previousBindings.filter(unrelated));
   assert.deepEqual(version.resources.script_runtime, original.resources.script_runtime);
-  console.log(`::notice::Production Worker ${current[0].version_id}; dedicated auth secret ${available.some(({name,type}) => name === key && type === "secret_text") ? "present" : "missing"}; staff allowlist ${available.some(({name}) => name === "SPONSOR_ADMIN_EMAILS") ? "present" : "missing"}.`);
+  for (const name of [key, allowlist]) assert.ok(available.some((b) => b.name === name && b.type === "secret_text"));
+  console.log(`::notice::Production Worker ${current[0].version_id} serves 100% of traffic with the dedicated auth secret and sole authorised staff address configured.`);
 }
 
 try {
@@ -193,10 +201,9 @@ try {
 
   } else if (process.argv[2] === "deploy") {
     await deploy();
+    stage = "Worker authentication provisioning";
+    await provisionAuthentication();
     await smoke();
-    promoted = undefined;
-    stage = "dedicated Worker secret provisioning";
-    await provisionKey();
   } else assert.fail();
 } catch (e) {
   const status = /^Cloudflare HTTP \d+$/.test(e.message) ? ` (${e.message})` : "";
