@@ -118,6 +118,7 @@ export async function handleSponsorshipStatus(request: Request, env: Env | undef
       LEFT JOIN sponsorship_records r ON r.profile_id = p.id AND r.cancelled_on IS NULL
         AND r.starts_on <= ?1 AND (r.ends_on IS NULL OR r.ends_on > ?1)
       LEFT JOIN sponsorship_submissions s ON s.reference = r.reference
+      WHERE p.kind <> 'family'
       ORDER BY p.id, r.reference`,
       date(),
     );

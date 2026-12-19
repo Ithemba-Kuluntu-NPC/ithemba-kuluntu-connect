@@ -52,7 +52,8 @@ publication without cancelling the sponsorship.
 Use a simple `GET https://ithembakuluntu.org/api/sponsorship/status` with
 `credentials: "omit"` and no custom request headers. CORS permits the V8.1
 microsite origin. The response uses EUR cents and returns one entry per
-configured profile, keyed by its original `profileId`.
+configured dog or pack profile, keyed by its original `profileId`. Family
+funding is visible only in administration.
 
 ```json
 {
