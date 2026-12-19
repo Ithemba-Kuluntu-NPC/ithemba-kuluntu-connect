@@ -1,0 +1,66 @@
+name: Release Pondo Dogs microsite integration
+on:
+  push:
+    branches: [codex/pondo-microsite-release]
+    paths: [.github/workflows/pondo-microsite-release.yml, scripts/release-pondo-microsite.mjs]
+permissions:
+  contents: read
+concurrency:
+  group: sponsorship-production-activation
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect' && github.event.head_commit.message == 'Promote verified Pondo Dogs microsite integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release-pondo-microsite.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Find existing Workers build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          versions=$(gh api repos/Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect/commits/dca777df4b2ce5c61695fe03a4c66e8de6a76a65/check-runs --jq '[.check_runs[] | select(.app.slug == "cloudflare-workers-and-pages" and .name == "Workers Builds: tanstack-start-app" and .conclusion == "success")] | length')
+          echo "reuse=$versions" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: steps.build.outputs.reuse == '0'
+        with:
+          ref: dca777df4b2ce5c61695fe03a4c66e8de6a76a65
+          path: reviewed-worker
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        if: steps.build.outputs.reuse == '0'
+        with:
+          bun-version: "1.4.5"
+      - name: Build reviewed source when Cloudflare has no completed build
+        if: steps.build.outputs.reuse == '0'
+        working-directory: reviewed-worker
+        run: |
+          sed -i -E 's#https://europe-west[14]-npm\.pkg\.dev/lovable-core-prod/sandbox-npm-cache/#https://registry.npmjs.org/#g' bun.lock
+          bun install --frozen-lockfile
+          npm run build
+      - name: Upload inactive Worker version
+        if: steps.build.outputs.reuse == '0'
+        working-directory: reviewed-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_STAGING_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 794969a4f7a2e41ac24852f2c006a8ef
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          export WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/pondo-version.jsonl"
+          node_modules/.bin/wrangler versions upload --config .output/server/wrangler.json --message 'Integrate My Pondo Dog on the project page'
+          version=$(jq -r 'select(.type == "version-upload") | .version_id' "$WRANGLER_OUTPUT_FILE_PATH")
+          [[ "$version" =~ ^[a-f0-9-]{36}$ ]]
+          echo "UPLOADED_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Promote verified build and check live project page
+        env:
+          WORKER_CONNECTION: ${{ secrets.CLOUDFLARE_WORKER_STAGING_TOKEN }}
+          REPO_TOKEN: ${{ github.token }}
+        run: node scripts/release-pondo-microsite.mjs
