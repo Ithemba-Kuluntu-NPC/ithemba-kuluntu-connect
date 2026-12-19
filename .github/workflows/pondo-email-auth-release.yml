@@ -1,0 +1,33 @@
+name: Release approved sponsorship email authentication
+on:
+  push:
+    branches: [codex/pondo-email-auth-release]
+    paths: [.github/workflows/pondo-email-auth-release.yml, scripts/release-pondo-email-auth.mjs]
+permissions:
+  contents: read
+concurrency:
+  group: donations-production-database
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'Ithemba-Kuluntu-NPC/ithemba-kuluntu-connect' && (github.event.head_commit.message == 'Apply approved sponsorship email auth migration 0005' || github.event.head_commit.message == 'Promote merged sponsorship email auth Worker')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release-pondo-email-auth.mjs
+            migrations/0005_sponsorship_email_auth.sql
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Run approved migration or promotion
+        env:
+          WORKER_CONNECTION: ${{ secrets.CLOUDFLARE_WORKER_STAGING_TOKEN }}
+          D1_CONNECTION: ${{ secrets.CLOUDFLARE_D1_STAGING }}
+          REPO_TOKEN: ${{ github.token }}
+          RELEASE_STEP: ${{ github.event.head_commit.message == 'Apply approved sponsorship email auth migration 0005' && 'migrate' || 'deploy' }}
+        run: node scripts/release-pondo-email-auth.mjs "$RELEASE_STEP"
