@@ -13,6 +13,7 @@ const expectedTables = ["sponsorship_profiles", "sponsorship_records"];
 const workerToken = process.env.WORKER_CONNECTION;
 const { accountId, apiToken } = JSON.parse(process.env.D1_CONNECTION ?? "{}");
 let stage = "authorization";
+let promoted;
 async function cf(path, token, payload) {
   const res = await fetch(cfBase + path, {
     method: payload ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(30_000),
@@ -113,13 +114,19 @@ async function deploy() {
     await cf(worker + "/deployments", workerToken, {
       strategy: "percentage", versions: [{version_id: candidate, percentage: 100}],
     });
+    promoted = { prior, candidate };
     assert.deepEqual(await active(), [{version_id: candidate, percentage: 100}]);
   }
   console.log(`::notice::Production Worker ${(await active())[0].version_id} verified at 100% traffic.`);
 }
 async function smoke() {
   stage = "public status";
-  const response = await call("/api/sponsorship/status", { headers: { Origin: microsite } });
+  let response;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    response = await call("/api/sponsorship/status", { headers: { Origin: microsite } });
+    if (response.status === 200) break;
+    if (attempt < 5) await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("access-control-allow-origin"), microsite);
   const body = await response.json();
@@ -162,5 +169,15 @@ try {
 } catch (e) {
   const status = /^Cloudflare HTTP \d+$/.test(e.message) ? ` (${e.message})` : "";
   console.error(`::error::Release step failed at ${stage}${status}.`);
+  if (promoted) {
+    try {
+      assert.deepEqual(await active(), [{version_id: promoted.candidate, percentage: 100}]);
+      await cf(worker + "/deployments", workerToken, { strategy: "percentage", versions: promoted.prior });
+      assert.deepEqual(await active(), promoted.prior);
+      console.error("::error::Restored the prior Worker version after release verification failed.");
+    } catch {
+      console.error("::error::Rollback could not be confirmed; inspect active production version.");
+    }
+  }
   process.exitCode = 1;
 }
