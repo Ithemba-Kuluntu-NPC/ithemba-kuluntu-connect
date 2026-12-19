@@ -39,6 +39,7 @@ import type { Lang } from "@/data/content";
 export const Route = createFileRoute("/projects/pondo-dogs")({ component: PondoDogsPage, head: () => createSeoHead({ title: 'Pondo Dogs | Animal Welfare in Pondoland | iThemba Kuluntu', description: 'Community-based animal welfare in Pondoland providing medical care, prevention, sterilisation, food, shelter support and practical owner education.', path: '/projects/pondo-dogs', breadcrumbs: [{ name: 'Home', path: '/' }, { name: 'Projects', path: '/projects' }, { name: 'Pondo Dogs', path: '/projects/pondo-dogs' }] }) });
 
 /* ---------- final Pondo Dogs documentary media ---------- */
+const SPONSORSHIP_URL = "https://mypondodog.ithembakuluntu.org";
 const PD = "/assets/photos/projects/pondodogs";
 const HERO_VIDEO = `${PD}/hero-video-pondodogs.mp4`;
 const HERO_POSTER = `${PD}/20250827_103808.jpg`;
@@ -182,6 +183,8 @@ function CollageIconBadge({
 /* ---------- Editorial photo collage (matches PureFlow compact StepCollage style) ---------- */
 type CollageSlot = {
   src?: string;
+  srcSet?: string;
+  sizes?: string;
   label: string;
   tone?: "warm" | "blue" | "earth" | "sun" | "ocean" | "green";
   /** object-position for careful cropping */
@@ -387,6 +390,8 @@ function PhotoCollage({
             >
               <SmartImage
                 src={p.src ?? ""}
+                srcSet={p.srcSet}
+                sizes={p.sizes}
                 label={p.label}
                 tone={p.tone ?? "earth"}
                 rounded="rounded-none"
@@ -436,6 +441,7 @@ type Copy = {
     eyebrow: string;
     title: string;
     text: string;
+    sponsor: string;
     monthly: string;
     once: string;
     location: string;
@@ -448,6 +454,7 @@ type Copy = {
     facts: Fact[];
     partnerLine: { pre: string; post: string }; // "... with Küstenhund e.V. for monthly sterilisation campaigns"
   };
+  sponsorship: { title: string; body: [string, string]; cta: string; photoLabels: [string, string, string, string] };
   who: { eyebrow: string; title: string; body: string[]; storyIntro: string; storyCta: string };
   believe: { eyebrow: string; title: string; body: string[] };
   why: { eyebrow: string; title: string; body: string[] };
@@ -538,6 +545,7 @@ const COPY: Record<Lang, Copy> = {
       title: "Pondo Dogs",
       text:
         "Pondo Dogs is the animal welfare programme of iThemba Kuluntu. We work with animals, owners and local community teams in Pondoland, South Africa, supporting vulnerable dogs, cats and other animals through practical care, prevention, medical support, food, shelter and owner education.",
+      sponsor: "Become a sponsor",
       monthly: "Donate Monthly to Support This Project",
       once: "Give Once",
       location: "Pondoland · Eastern Cape · South Africa",
@@ -560,6 +568,20 @@ const COPY: Record<Lang, Copy> = {
         { label: "Donation focus", value: "Monthly support for animal welfare care" },
       ],
       partnerLine: { pre: "Partner: ", post: " for monthly sterilisation campaigns" },
+    },
+    sponsorship: {
+      title: "A sponsored dog. A special connection.",
+      body: [
+        "Meet our dogs and become part of their journey. Whether you choose an individual dog, an entire pack or the Pondo Dogs Family, your support from just €10 a month helps us provide long-term care for our dogs.",
+        "You can also give a sponsorship as a gift.",
+      ],
+      cta: "Meet our dogs",
+      photoLabels: [
+        "A happy white dog held by a Pondo Dogs team member",
+        "Two puppies looking towards the camera",
+        "A relaxed brown puppy resting in a team member’s arms",
+        "A group of dogs eating together",
+      ],
     },
     who: {
       eyebrow: "Who",
@@ -799,6 +821,7 @@ const COPY: Record<Lang, Copy> = {
       title: "Pondo Dogs",
       text:
         "Pondo Dogs ist das Tierschutzprogramm von iThemba Kuluntu. Gemeinsam mit Tieren, Tierhalterinnen und Tierhaltern sowie lokalen Community-Teams in Pondoland, Südafrika, unterstützen wir gefährdete Hunde, Katzen und andere Tiere durch praktische Hilfe, Prävention, medizinische Versorgung, Futter, Schutz und Aufklärung.",
+      sponsor: "Jetzt Pate werden",
       monthly: "Monatlich für dieses Projekt spenden",
       once: "Einmalig spenden",
       location: "Pondoland · Eastern Cape · Südafrika",
@@ -821,6 +844,20 @@ const COPY: Record<Lang, Copy> = {
         { label: "Spendenfokus", value: "Monatliche Unterstützung für Tierschutzarbeit" },
       ],
       partnerLine: { pre: "Partner: ", post: " für monatliche Sterilisationskampagnen" },
+    },
+    sponsorship: {
+      title: "Ein Patenhund. Eine besondere Verbindung.",
+      body: [
+        "Lerne unsere Patenhunde kennen und begleite sie mit deiner Unterstützung. Ob einzelner Hund, ein ganzes Rudel oder die Pondo Dogs Family – bereits ab 10 € im Monat kannst du dazu beitragen, dass unsere Hunde langfristig versorgt werden.",
+        "Du kannst eine Patenschaft auch verschenken.",
+      ],
+      cta: "Entdecke unsere Patenhunde",
+      photoLabels: [
+        "Ein fröhlicher weißer Hund auf dem Arm eines Teammitglieds von Pondo Dogs",
+        "Zwei Welpen schauen in die Kamera",
+        "Ein entspannter brauner Welpe ruht in den Armen eines Teammitglieds",
+        "Eine Gruppe Hunde frisst gemeinsam",
+      ],
     },
     who: {
       eyebrow: "Wer",
@@ -1060,6 +1097,7 @@ const COPY: Record<Lang, Copy> = {
       title: "Pondo Dogs",
       text:
         "Pondo Dogs is het dierenwelzijnsprogramma van iThemba Kuluntu. Samen met dieren, eigenaren en lokale communityteams in Pondoland, Zuid-Afrika, ondersteunen we kwetsbare honden, katten en andere dieren met praktische zorg, preventie, medische hulp, voeding, beschutting en voorlichting.",
+      sponsor: "Word sponsor",
       monthly: "Maandelijks doneren voor dit project",
       once: "Eenmalig doneren",
       location: "Pondoland · Eastern Cape · Zuid-Afrika",
@@ -1082,6 +1120,20 @@ const COPY: Record<Lang, Copy> = {
         { label: "Donatiefocus", value: "Maandelijkse steun voor dierenwelzijnswerk" },
       ],
       partnerLine: { pre: "Partner: ", post: " voor maandelijkse sterilisatiecampagnes" },
+    },
+    sponsorship: {
+      title: "Een sponsorhond. Een bijzondere band.",
+      body: [
+        "Leer onze honden kennen en steun hen op hun levensweg. Of je nu kiest voor één hond, een hele roedel of de Pondo Dogs Family, vanaf €10 per maand draag je bij aan de langdurige zorg voor onze honden.",
+        "Je kunt een sponsorschap ook cadeau geven.",
+      ],
+      cta: "Ontmoet onze honden",
+      photoLabels: [
+        "Een blije witte hond in de armen van een teamlid van Pondo Dogs",
+        "Twee puppy’s kijken naar de camera",
+        "Een ontspannen bruine puppy rust in de armen van een teamlid",
+        "Een groep honden eet samen",
+      ],
     },
     who: {
       eyebrow: "Wie",
@@ -1339,20 +1391,37 @@ function SectionHeading({
   center = false,
   color = "var(--ithemba-yellow)",
 }: {
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   center?: boolean;
   color?: string;
 }) {
   return (
     <div className={center ? "text-center" : ""}>
-      <div className="hand-eyebrow-lg" style={{ color }}>
-        {eyebrow}
-      </div>
+      {eyebrow && (
+        <div className="hand-eyebrow-lg" style={{ color }}>
+          {eyebrow}
+        </div>
+      )}
       <h2 className="-mt-1 font-display text-4xl font-bold text-[var(--ithemba-blue-dark)] md:text-5xl">
         {title}
       </h2>
     </div>
+  );
+}
+
+const CTA_FIT = "min-w-0 max-w-full rounded-full max-md:h-auto max-md:min-h-11 max-md:whitespace-normal max-md:px-4 max-md:py-2.5";
+const HERO_SECONDARY_CTA = `${CTA_FIT} border-white/40 bg-white/10 text-white hover:bg-white/20 hover:text-white`;
+
+function SponsorshipButton({ children }: { children: string }) {
+  return (
+    <Button
+      asChild
+      size="lg"
+      className={`${CTA_FIT} bg-[var(--ithemba-yellow)] font-semibold text-[var(--ithemba-brown)] shadow-lg hover:bg-[var(--ithemba-yellow)]/95`}
+    >
+      <a href={SPONSORSHIP_URL}>{children}</a>
+    </Button>
   );
 }
 
@@ -1458,24 +1527,16 @@ function Hero({ c }: { c: Copy }) {
             {c.hero.location}
           </div>
 
-          <div className="mt-7 flex flex-wrap gap-2">
-            <Link to="/donate" className="min-w-0 max-w-full">
-              <Button
-                size="lg"
-                className="max-md:h-auto max-md:min-h-11 max-md:max-w-full max-md:whitespace-normal max-md:px-4 max-md:py-2.5 rounded-full bg-[var(--ithemba-yellow)] font-semibold text-[var(--ithemba-brown)] shadow-lg hover:bg-[var(--ithemba-yellow)]/95"
-              >
+          <div className="mt-7 flex flex-wrap gap-2 max-sm:pr-32">
+            <SponsorshipButton>{c.hero.sponsor}</SponsorshipButton>
+            <Button asChild size="lg" variant="outline" className={HERO_SECONDARY_CTA}>
+              <Link to="/donate">
                 <Heart className="mr-2 h-4 w-4 fill-current" /> {c.hero.monthly}
-              </Button>
-            </Link>
-            <Link to="/donate" className="min-w-0 max-w-full">
-              <Button
-                size="lg"
-                variant="outline"
-                className="max-md:h-auto max-md:min-h-11 max-md:max-w-full max-md:whitespace-normal max-md:px-4 max-md:py-2.5 rounded-full border-white/40 bg-white/10 text-white hover:bg-white/20 hover:text-white"
-              >
-                {c.hero.once}
-              </Button>
-            </Link>
+              </Link>
+            </Button>
+            <Button asChild size="lg" variant="outline" className={HERO_SECONDARY_CTA}>
+              <Link to="/donate">{c.hero.once}</Link>
+            </Button>
           </div>
         </div>
       </div>
@@ -1530,6 +1591,45 @@ function Snapshot({ c }: { c: Copy }) {
             {c.snapshot.partnerLine.pre}<KustenhundLink className="text-white" />{c.snapshot.partnerLine.post}
           </div>
         </div>
+      </div>
+    </section>
+  );
+}
+
+const SPONSORSHIP_PHOTOS = [
+  { name: "white-dog", pos: "center 43%", main: true },
+  { name: "puppies", pos: "center 45%" },
+  { name: "resting-puppy", pos: "center 63%" },
+  { name: "feeding", pos: "center 55%", main: true },
+] as const;
+
+function Sponsorship({ copy }: { copy: Copy["sponsorship"] }) {
+  const photos = SPONSORSHIP_PHOTOS.map((photo, index) => {
+    const base = `/assets/generated-performance/pondo-sponsorship-${photo.name}`;
+    return {
+      src: `${base}-960.webp`,
+      srcSet: `${base}-480.webp 480w, ${base}-960.webp 960w`,
+      sizes: "main" in photo
+        ? "(min-width: 1280px) 340px, (min-width: 768px) 27vw, 55vw"
+        : "(min-width: 1280px) 240px, (min-width: 768px) 20vw, 40vw",
+      label: copy.photoLabels[index],
+      pos: photo.pos,
+    };
+  });
+
+  return (
+    <section id="my-pondo-dog-sponsorship" className="bg-[color-mix(in_srgb,var(--ithemba-blue)_10%,white)] py-20">
+      <div className="mx-auto grid max-w-7xl items-center gap-12 px-4 md:grid-cols-2 lg:px-8">
+        <div>
+          <SectionHeading title={copy.title} />
+          <div className="mt-5 space-y-4 text-lg leading-relaxed text-foreground/85">
+            {copy.body.map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+          </div>
+          <div className="mt-6">
+            <SponsorshipButton>{copy.cta}</SponsorshipButton>
+          </div>
+        </div>
+        <PhotoCollage variant="A" photos={photos} />
       </div>
     </section>
   );
@@ -2277,6 +2377,7 @@ function PondoDogsPage() {
       <style>{`main:has(#pondo-dogs-closing) + footer { margin-top: 0; }`}</style>
       <Hero c={c} />
       <Snapshot c={c} />
+      <Sponsorship copy={c.sponsorship} />
       <Who c={c} />
       <Believe c={c} />
       <Why c={c} />
