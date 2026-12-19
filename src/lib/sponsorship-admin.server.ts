@@ -1,5 +1,15 @@
 import { escapeHtml, validEmail } from "./forms.server.ts";
-import { sponsorshipAdministrator, type AccessConfig } from "./sponsorship-access.server.ts";
+import {
+  clearSponsorshipChallenge,
+  clearSponsorshipSession,
+  configureSponsorshipAuth,
+  requestSponsorshipCode,
+  revokeSponsorshipSession,
+  sponsorshipAdministrator,
+  verifySponsorshipCode,
+  type EmailAuthConfig,
+  type WaitUntil,
+} from "./sponsorship-email-auth.server.ts";
 import { readBoundedBody } from "./sponsorship.server.ts";
 
 const SITE = "https://ithembakuluntu.org";
@@ -15,7 +25,7 @@ type Statement = {
   first<T>(): Promise<T | null>;
 };
 type Database = { prepare(sql: string): Statement };
-type Env = AccessConfig & { DONATIONS_DB?: Database };
+type Env = EmailAuthConfig & { DONATIONS_DB?: Database };
 type Profile = {
   id: string;
   label: string;
@@ -171,7 +181,7 @@ const privateHeaders = {
   "X-Robots-Tag": "noindex, nofollow",
   "Referrer-Policy": "no-referrer",
 };
-function page(title: string, body: string, status = 200) {
+function page(title: string, body: string, status = 200, signedIn = true) {
   return new Response(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>${h(title)} | My Pondo Dog</title><style>
@@ -181,7 +191,13 @@ function page(title: string, body: string, status = 200) {
     input,select,button{font:inherit;padding:.35rem} button{width:fit-content;background:#25543a;color:white;border:0;border-radius:.3rem;padding:.45rem .75rem}
     table{border-collapse:collapse;width:100%} th,td{text-align:left;padding:.5rem;border-bottom:1px solid #d8dbd3}
     .scroll{overflow:auto} dt{font-weight:bold} dd{margin:0 0 .45rem;overflow-wrap:anywhere}
-    </style><nav><a href="${ADMIN}">Sponsorships</a> · <a href="${ADMIN}?profiles=1">Funding profiles</a></nav>
+    </style>${
+      signedIn
+        ? `<nav><a href="${ADMIN}">Sponsorships</a> · <a href="${ADMIN}?profiles=1">Funding profiles</a>
+      <form action="${ADMIN}" method="post" style="display:inline;padding:0;margin:0 0 0 1rem;border:0;background:none">
+      <button name="action" value="logout">Sign out</button></form></nav>`
+        : ""
+    }
     <main><h1>${h(title)}</h1>${body}</main></html>`,
     {
       status,
@@ -501,11 +517,7 @@ async function importRegistration(db: Database, values: URLSearchParams, actor: 
   return redirect("?reference=" + newReference);
 }
 
-async function writeAdmin(request: Request, db: Database, actor: string) {
-  const mime = request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-  if (mime !== "application/x-www-form-urlencoded")
-    return page("Invalid form", "<p>Use the administration form.</p>", 415);
-  const values = new URLSearchParams(await readBoundedBody(request));
+async function writeAdmin(db: Database, values: URLSearchParams, actor: string) {
   if (fields(values, "action") === "record") return updateRecord(db, values, actor, date());
   if (fields(values, "action") === "import") return importRegistration(db, values, actor);
   requireInput(fields(values, "action") === "profile", "Unknown action.");
@@ -534,18 +546,101 @@ async function writeAdmin(request: Request, db: Database, actor: string) {
   return redirect("?profiles=1");
 }
 
-export async function handleSponsorshipAdmin(request: Request, env: Env | undefined) {
+function signIn(step = "request", message = "") {
+  const notices = message ? `<p role="status">${h(message)}</p>` : "";
+  if (step === "verify") {
+    return page(
+      "My Pondo Dog staff sign-in",
+      notices +
+        form(
+          "verify-code",
+          input(
+            "Email verification code",
+            "code",
+            "",
+            "text",
+            'required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8"',
+          ),
+          "Sign in",
+        ) +
+        `<p><a href="${ADMIN}">Request a new code</a></p>`,
+      200,
+      false,
+    );
+  }
+  return page(
+    "My Pondo Dog staff sign-in",
+    notices +
+      "<p>Enter your staff email address to receive a sign-in code.</p>" +
+      form(
+        "request-code",
+        input(
+          "Staff email address",
+          "email",
+          "",
+          "email",
+          'required autocomplete="email" maxlength="254"',
+        ),
+        "Send sign-in code",
+      ),
+    200,
+    false,
+  );
+}
+
+export async function handleSponsorshipAdmin(
+  request: Request,
+  env: Env | undefined,
+  waitUntil?: WaitUntil,
+) {
   const url = new URL(request.url);
-  if (url.origin !== SITE || !env) return page("Access denied", "", 403);
-  const actor = await sponsorshipAdministrator(request, env);
-  if (!actor) return page("Access denied", "", 403);
+  if (url.origin !== SITE || url.pathname !== ADMIN) return page("Access denied", "", 403, false);
+  if (request.method !== "POST" && request.method !== "GET")
+    return page("Method unavailable", "", 405, false);
   if (request.method === "POST" && request.headers.get("Origin") !== SITE)
-    return page("Access denied", "", 403);
+    return page("Access denied", "", 403, false);
   try {
-    if (!env.DONATIONS_DB) throw new Error();
-    const db = env.DONATIONS_DB;
-    if (request.method === "POST") return await writeAdmin(request, db, actor);
-    if (request.method !== "GET") return page("Method unavailable", "", 405);
+    const auth = env && configureSponsorshipAuth(env);
+    const db = env?.DONATIONS_DB;
+    if (!auth || !db || !process.env.BREVO_API_KEY)
+      return page("Staff sign-in unavailable", "", 503, false);
+    const actor = await sponsorshipAdministrator(request, db, auth);
+    if (request.method === "POST") {
+      const mime = request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+      if (mime !== "application/x-www-form-urlencoded") return page("Invalid form", "", 415, false);
+      const values = new URLSearchParams(await readBoundedBody(request));
+      const action = fields(values, "action");
+      if (action === "logout") {
+        await revokeSponsorshipSession(request, db, auth);
+        const response = redirect();
+        response.headers.append("Set-Cookie", clearSponsorshipSession());
+        response.headers.append("Set-Cookie", clearSponsorshipChallenge());
+        return response;
+      }
+      if (!actor && action === "request-code") {
+        if (!waitUntil) return page("Staff sign-in unavailable", "", 503, false);
+        const response = signIn(
+          "verify",
+          "If your address is eligible, you’ll receive a code shortly.",
+        );
+        response.headers.append(
+          "Set-Cookie",
+          requestSponsorshipCode(request, db, auth, fields(values, "email"), waitUntil),
+        );
+        return response;
+      }
+      if (!actor && action === "verify-code") {
+        const session = await verifySponsorshipCode(request, db, auth, fields(values, "code"));
+        if (!session)
+          return signIn("verify", "That code is invalid or expired. Request a new code if needed.");
+        const response = redirect();
+        response.headers.append("Set-Cookie", session);
+        response.headers.append("Set-Cookie", clearSponsorshipChallenge());
+        return response;
+      }
+      return actor ? await writeAdmin(db, values, actor) : page("Access denied", "", 403, false);
+    }
+    if (!actor) return signIn();
     if (url.searchParams.has("import")) return showImport();
     if (url.searchParams.has("profiles"))
       return showProfiles(await profiles(db), url.searchParams.get("profile"));
@@ -592,9 +687,9 @@ export async function handleSponsorshipAdmin(request: Request, env: Env | undefi
       ${rows.length > PAGE_SIZE ? `<a href="${ADMIN}?before=${h(rows[PAGE_SIZE - 1].reference)}">Older registrations</a>` : ""}`,
     );
   } catch (error) {
-    if (error instanceof RangeError) return page("Form too large", "", 413);
+    if (error instanceof RangeError) return page("Form too large", "", 413, false);
     if (error instanceof AdminInputError)
       return page("Check the form", `<p>${h(error.message)}</p>`, 400);
-    return page("Sponsorship administration unavailable", "", 503);
+    return page("Sponsorship administration unavailable", "", 503, false);
   }
 }

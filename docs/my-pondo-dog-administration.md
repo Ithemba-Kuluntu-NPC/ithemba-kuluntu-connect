@@ -1,33 +1,29 @@
 # My Pondo Dog sponsorship administration
 
-Staff use `https://ithembakuluntu.org/admin/sponsorships`. Create a Cloudflare
-Zero Trust Access **self-hosted application** for that path (including any
-subpaths). Use a staff-only Allow policy through your identity provider and
-require MFA. Configure these runtime variables on `tanstack-start-app`:
+Staff use `https://ithembakuluntu.org/admin/sponsorships`. Configure these
+production Worker bindings on `tanstack-start-app`:
 
-| Variable | Value |
-| --- | --- |
-| `SPONSOR_ACCESS_ISSUER` | Exact HTTPS issuer, e.g. `https://your-team.cloudflareaccess.com` (no trailing slash) |
-| `SPONSOR_ACCESS_AUDIENCE` | Audience (AUD) tag of the administration Access application |
-| `SPONSOR_ADMIN_EMAILS` | Comma-separated exact staff email addresses |
+| Binding                | Value                                                                                                                                  |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `SPONSOR_ADMIN_EMAILS` | Comma-separated email addresses for individual staff                                                                                   |
+| `SPONSOR_AUTH_SECRET`  | Dedicated secret, 32 random bytes as 64 hex characters (generate with `openssl rand -hex 32` and enter it directly as a Worker secret) |
 
-Only the admin path belongs behind Access. The Worker verifies the Access
-JWT signature, issuer, audience, expiry and staff email on every admin request.
-Admin data is served with no-store, and writes require the exact site origin.
-The public registration route and public status API are outside the Access policy.
+The Worker sends an eight-digit code via the existing Brevo key. Codes use a
+ten-minute lifetime and up to five attempts. Sessions expire after eight hours.
+Removing a staff address prevents existing sessions for that address from being
+used. Rotating the secret invalidates all codes and sessions. Administrative
+responses use no-store. Writes and logout require the exact site origin.
 
 ## Release sequence
 
-1. Configure the Access policy and Worker variables. Keep the existing
-   `DONATIONS_DB`, `BREVO_API_KEY` and `TURNSTILE_SECRET_KEY` bindings.
-2. Apply only `0004_sponsorship_administration.sql` after migration `0003` on
-   the live D1 binding using the tracked migration process. This adds a nullable
-   registration payload to the sponsorship submission ledger and creates two
-   sponsorship tables. Existing submission IDs and donation/payment tables are
-   preserved. For rollback, use the previous Worker version and leave the
-   additive schema in place.
-3. Deploy the reviewed Worker version. Verify authenticated and unauthenticated
-   admin access and the public status endpoint. The Worker now retains validated
+1. Keep the existing `DONATIONS_DB`, `BREVO_API_KEY` and `TURNSTILE_SECRET_KEY`
+   bindings. Add the two authentication bindings above for staff sign-in.
+2. Apply `0005_sponsorship_email_auth.sql` after migration `0004` before
+   switching Worker traffic. It adds only the code, session and rate limit
+   tables and indexes.
+3. Deploy the reviewed Worker version. Remove any Access policy previously
+   covering this admin URL when email sign-in is configured. Verify admin access
+   and the public status endpoint. The Worker now retains validated
    registration details in D1. Access to database exports should be limited to
    staff authorised to handle sponsor data. The Turnstile token is excluded.
 4. In **Funding profiles**, copy the exact IDs, categories, monthly targets and
