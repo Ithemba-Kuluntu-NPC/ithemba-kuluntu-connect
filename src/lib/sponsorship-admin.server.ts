@@ -179,7 +179,8 @@ const privateHeaders = {
     "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
   "X-Content-Type-Options": "nosniff",
   "X-Robots-Tag": "noindex, nofollow",
-  "Referrer-Policy": "no-referrer",
+  // Native form POSTs need a same-origin Origin header for the CSRF check.
+  "Referrer-Policy": "same-origin",
 };
 function page(title: string, body: string, status = 200, signedIn = true) {
   return new Response(
