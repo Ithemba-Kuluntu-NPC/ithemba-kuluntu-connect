@@ -133,6 +133,9 @@ test("email auth rejects missing configuration, forged sessions and cross-origin
   );
   assert.equal((await post({ action: "profile" }, "https://other.example")).status, 403);
   assert.equal((await admin(valid, "https://preview.workers.dev/admin/sponsorships")).status, 403);
+  const signIn = await admin("");
+  assert.equal(signIn.headers.get("Referrer-Policy"), "same-origin");
+  assert.equal((await post({ action: "request-code" }, "null", "")).status, 403);
   assert.match(await (await admin()).text(), /Sponsorship registrations/);
   sqlite.prepare("UPDATE sponsorship_auth_sessions SET expires_at = 0").run();
   assert.match(await (await admin()).text(), /Send sign-in code/);
