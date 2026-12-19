@@ -128,6 +128,24 @@ function parseRegistration(value: unknown) {
     sponsor: details[0][1],
     email: email.trim(),
     details,
+    privateData: {
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      email: email.trim(),
+      selectionType,
+      selectionName: selectionName.trim(),
+      profileId,
+      monthlyContributionCents,
+      sponsorshipType,
+      giftRecipientName,
+      giftDurationMonths,
+      totalPaymentCents,
+      publicNameConsent: publicNameConsent === true,
+      publicDisplayName:
+        typeof publicDisplayName === "string" ? publicDisplayName.trim() : undefined,
+      privacyAcknowledged,
+      language,
+    },
     turnstileToken,
   };
 }
@@ -136,22 +154,26 @@ function euros(cents: number): string {
   return `EUR ${(cents / 100).toFixed(2)}`;
 }
 
-async function readBoundedJson(request: Request): Promise<unknown> {
+export async function readBoundedJson(request: Request): Promise<unknown> {
   if (
     request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json"
   ) {
     throw new TypeError("content type");
   }
-  if (Number(request.headers.get("content-length")) > MAX_BODY_BYTES) throw new RangeError();
+  return JSON.parse(await readBoundedBody(request));
+}
+
+export async function readBoundedBody(request: Request, limit = MAX_BODY_BYTES): Promise<string> {
+  if (Number(request.headers.get("content-length")) > limit) throw new RangeError();
   const reader = request.body?.getReader();
   if (!reader) throw new TypeError("missing body");
-  const bytes = new Uint8Array(MAX_BODY_BYTES);
+  const bytes = new Uint8Array(limit);
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (size + value.byteLength > MAX_BODY_BYTES) {
+      if (size + value.byteLength > limit) {
         void reader.cancel().catch(() => {});
         throw new RangeError();
       }
@@ -161,7 +183,7 @@ async function readBoundedJson(request: Request): Promise<unknown> {
   } finally {
     reader.releaseLock();
   }
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)));
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
 }
 
 type Submission = { reference: string; fingerprint: string; state: "pending" | "accepted" };
@@ -231,9 +253,9 @@ export async function handleSponsorshipRequest(request: Request, env: unknown): 
     );
     const claimed = await db
       .prepare(
-        "INSERT INTO sponsorship_submissions (submission_id, reference, fingerprint, state, created_at) VALUES (?, ?, ?, 'pending', ?) ON CONFLICT(submission_id) DO NOTHING RETURNING reference",
+        "INSERT INTO sponsorship_submissions (submission_id, reference, fingerprint, state, created_at, registration_json) VALUES (?, ?, ?, 'pending', ?, ?) ON CONFLICT(submission_id) DO NOTHING RETURNING reference",
       )
-      .bind(id, reference, fingerprint, Date.now())
+      .bind(id, reference, fingerprint, Date.now(), JSON.stringify(registration.privateData))
       .first<{ reference: string }>();
     if (!claimed) {
       const existing = await db

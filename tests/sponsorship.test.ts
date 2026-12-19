@@ -9,12 +9,12 @@ const url = "https://ithembakuluntu.org/api/sponsorship";
 
 function setup() {
   const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec(
-    readFileSync(
-      new URL("../migrations/0003_sponsorship_submissions.sql", import.meta.url),
-      "utf8",
-    ),
-  );
+  for (const migration of [
+    "0003_sponsorship_submissions.sql",
+    "0004_sponsorship_administration.sql",
+  ]) {
+    sqlite.exec(readFileSync(new URL("../migrations/" + migration, import.meta.url), "utf8"));
+  }
   const env = {
     DONATIONS_DB: {
       prepare(sql: string) {
@@ -126,6 +126,10 @@ test("accepted gift sends escaped email and a replay returns the same reference"
   const conflict = await post({ ...form, firstName: "Different" });
   assert.equal(conflict.status, 409);
   assert.deepEqual(await conflict.json(), { ok: false, error: "submission_conflict" });
+  const stored = sqlite.prepare("SELECT registration_json FROM sponsorship_submissions").get();
+  assert.equal(typeof stored?.registration_json, "string");
+  assert.equal(JSON.parse(String(stored?.registration_json)).email, "sam@example.com");
+  assert.doesNotMatch(String(stored?.registration_json), /turnstileToken|mock-token/);
   assert.equal(messages.length, 1);
   assert.deepEqual(messages[0].sender, {
     name: "iThemba Kuluntu",
