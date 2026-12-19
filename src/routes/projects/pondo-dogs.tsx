@@ -1420,7 +1420,7 @@ function SponsorshipButton({ children }: { children: string }) {
       size="lg"
       className={`${CTA_FIT} bg-[var(--ithemba-yellow)] font-semibold text-[var(--ithemba-brown)] shadow-lg hover:bg-[var(--ithemba-yellow)]/95`}
     >
-      <a href={SPONSORSHIP_URL}>{children}</a>
+      <a href={SPONSORSHIP_URL} target="_blank" rel="noopener noreferrer">{children}</a>
     </Button>
   );
 }
