@@ -24,7 +24,10 @@ type Statement = {
   all<T>(): Promise<{ results: T[] }>;
   first<T>(): Promise<T | null>;
 };
-type Database = { prepare(sql: string): Statement };
+type Database = {
+  prepare(sql: string): Statement;
+  batch<T>(statements: Statement[]): Promise<{ results: T[] }[]>;
+};
 type Env = EmailAuthConfig & { DONATIONS_DB?: Database };
 type Profile = {
   id: string;
@@ -40,6 +43,7 @@ type Registration = {
   created_at: number;
   registration_json: string | null;
   profile_id: string | null;
+  profile_label: string | null;
   monthly_cents: number | null;
   kind: string | null;
   starts_on: string | null;
@@ -87,9 +91,12 @@ async function all<T>(db: Database, sql: string, ...params: (string | number)[])
   return (await (params.length ? stmt.bind(...params) : stmt).all<T>()).results;
 }
 const registrations = `SELECT s.reference, s.state, s.created_at, s.registration_json,
-  r.profile_id, r.monthly_cents, r.kind, r.starts_on, r.ends_on, r.gift_months, r.confirmed_on,
+  r.profile_id, p.label AS profile_label, r.monthly_cents, r.kind, r.starts_on, r.ends_on, r.gift_months, r.confirmed_on,
   r.cancelled_on, r.certificate_issued_on, r.publish_name, r.updated_by, r.revision
-  FROM sponsorship_submissions s LEFT JOIN sponsorship_records r ON r.reference = s.reference`;
+  FROM sponsorship_submissions s LEFT JOIN sponsorship_records r ON r.reference = s.reference
+  LEFT JOIN sponsorship_profiles p ON p.id = COALESCE(r.profile_id, json_extract(s.registration_json, '$.profileId'))`;
+const activeFunding =
+  "r.confirmed_on IS NOT NULL AND r.cancelled_on IS NULL AND r.starts_on <= ?1 AND (r.ends_on IS NULL OR r.ends_on > ?1)";
 const profiles = (db: Database) =>
   all<Profile>(db, "SELECT * FROM sponsorship_profiles ORDER BY id");
 const privateDetails = (row: Registration) =>
@@ -125,8 +132,7 @@ export async function handleSponsorshipStatus(request: Request, env: Env | undef
         CASE WHEN r.publish_name = 1 AND json_type(s.registration_json, '$.publicNameConsent') = 'true'
         THEN json_extract(s.registration_json, '$.publicDisplayName') END AS public_name
       FROM sponsorship_profiles p
-      LEFT JOIN sponsorship_records r ON r.profile_id = p.id AND r.cancelled_on IS NULL
-        AND r.starts_on <= ?1 AND (r.ends_on IS NULL OR r.ends_on > ?1)
+      LEFT JOIN sponsorship_records r ON r.profile_id = p.id AND ${activeFunding}
       LEFT JOIN sponsorship_submissions s ON s.reference = r.reference
       WHERE p.kind <> 'family'
       ORDER BY p.id, r.reference`,
@@ -191,6 +197,13 @@ function page(title: string, body: string, status = 200, signedIn = true) {
     form{display:grid;gap:.8rem;max-width:44rem} label{display:grid;gap:.2rem} label.check{display:flex;align-items:center;gap:.5rem}
     input,select,button{font:inherit;padding:.35rem} button{width:fit-content;background:#25543a;color:white;border:0;border-radius:.3rem;padding:.45rem .75rem}
     table{border-collapse:collapse;width:100%} th,td{text-align:left;padding:.5rem;border-bottom:1px solid #d8dbd3}
+    .scroll{overflow:auto}.scroll table{min-width:48rem}.button{display:inline-block;background:#25543a;color:#fff;border-radius:.3rem;padding:.45rem .75rem;text-decoration:none}
+    .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:.6rem}
+    .stat{background:#f7f6ef;border:1px solid #d8dbd3;border-radius:.55rem;padding:.65rem}
+    .stat strong{display:block;font-size:1.2rem;color:#25543a}.stat span,.funding-details{font-size:.9rem}
+    progress{width:100%;accent-color:#25543a}.funding-details{margin-bottom:0;padding-left:1.2rem}
+    .actions{display:flex;flex-wrap:wrap;align-items:center;gap:1rem}.danger{background:#a12626;color:#fff}
+    .delete-dialog{position:static;width:auto;max-width:42rem;margin:1rem 0;padding:1rem;background:#fff;color:inherit;border:1px solid #d8dbd3;border-radius:.55rem}
     .scroll{overflow:auto} dt{font-weight:bold} dd{margin:0 0 .45rem;overflow-wrap:anywhere}
     </style>${
       signedIn
@@ -353,8 +366,233 @@ function showRegistration(row: Registration, catalog: Profile[]) {
                 ? checkbox("Publish consented display name: " + name, "publish", row.publish_name)
                 : ""),
             row.confirmed_on ? "Save sponsorship" : "Confirm payment and save",
-          )),
+          )) +
+      `<p><a class="button danger" href="${ADMIN}?delete=${h(row.reference)}">Delete registration</a></p>`,
   );
+}
+
+type FundingSummary = {
+  target: number;
+  confirmed: number;
+  remaining: number;
+  active: number;
+  family: number;
+  fundedProfiles: number;
+  totalProfiles: number;
+  awaiting: number;
+  certificates: number;
+};
+
+async function fundingSummary(db: Database, today: string) {
+  return db
+    .prepare(
+      `
+    WITH funding AS (
+      SELECT p.kind, p.target_cents, COALESCE(SUM(r.monthly_cents), 0) AS funded,
+        COUNT(r.reference) AS active,
+        COUNT(r.reference) FILTER (WHERE r.certificate_issued_on IS NULL) AS certificates
+      FROM sponsorship_profiles p
+      LEFT JOIN sponsorship_records r ON r.profile_id = p.id AND ${activeFunding}
+      GROUP BY p.id
+    )
+    SELECT COALESCE(SUM(target_cents) FILTER (WHERE kind <> 'family'), 0) AS target,
+      COALESCE(SUM(funded) FILTER (WHERE kind <> 'family'), 0) AS confirmed,
+      COALESCE(SUM(MAX(0, target_cents - funded)) FILTER (WHERE kind <> 'family'), 0) AS remaining,
+      COALESCE(SUM(active), 0) AS active,
+      COALESCE(SUM(funded) FILTER (WHERE kind = 'family'), 0) AS family,
+      COUNT(*) FILTER (WHERE kind <> 'family' AND funded >= target_cents) AS fundedProfiles,
+      COUNT(*) FILTER (WHERE kind <> 'family') AS totalProfiles,
+      (SELECT COUNT(*) FROM sponsorship_submissions s WHERE NOT EXISTS
+        (SELECT 1 FROM sponsorship_records r WHERE r.reference = s.reference)) AS awaiting,
+      COALESCE(SUM(certificates), 0) AS certificates
+    FROM funding
+  `,
+    )
+    .bind(today)
+    .first<FundingSummary>();
+}
+
+function showFunding(summary: FundingSummary) {
+  const covered = summary.target - summary.remaining;
+  const percent = summary.target ? Math.floor((10000 * covered) / summary.target) / 100 : 0;
+  const cards = [
+    ["Total monthly funding target", euro(summary.target)],
+    ["Confirmed monthly funding", euro(summary.confirmed)],
+    ["Remaining monthly funding required", euro(summary.remaining)],
+    ["Active sponsorships", summary.active],
+  ];
+  return `<section aria-labelledby="funding-heading"><h2 id="funding-heading">Funding overview</h2>
+    <div class="stats">${cards.map(([label, value]) => `<div class="stat"><strong>${h(value)}</strong><span>${h(label)}</span></div>`).join("")}</div>
+    <p><label for="funding-progress">Overall funding progress · ${percent}%</label>
+    <progress id="funding-progress" max="100" value="${percent}">${percent}%</progress></p>
+    <ul class="funding-details">
+      <li><strong>${summary.fundedProfiles} of ${summary.totalProfiles}</strong> dog and pack profiles fully funded</li>
+      <li><strong>${summary.awaiting}</strong> registrations awaiting payment</li>
+      <li><strong>${summary.certificates}</strong> active sponsorships with outstanding certificates</li>
+      <li><strong>${euro(summary.family)}</strong> Family unrestricted monthly support</li>
+    </ul></section>`;
+}
+
+function sponsorName(details: Record<string, unknown>) {
+  return [details.firstName, details.lastName]
+    .filter((part) => typeof part === "string" && part.trim())
+    .join(" ");
+}
+
+function profileName(row: Registration, details: Record<string, unknown>) {
+  return row.profile_label ?? details.selectionName ?? row.profile_id ?? details.profileId;
+}
+
+function monthlyContribution(row: Registration, details: Record<string, unknown>) {
+  const value = row.monthly_cents ?? details.monthlyContributionCents;
+  return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+}
+
+function certificateStatus(row: Registration) {
+  return row.certificate_issued_on ? "Issued" : row.confirmed_on ? "Outstanding" : "";
+}
+
+function csvCell(value: unknown) {
+  let text = String(value ?? "");
+  // Protect against spreadsheet formulas, including directives after whitespace or controls.
+  if (/^[\s\p{Cc}\p{Cf}]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(text)) text = "'" + text;
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+
+async function exportRegistrations(db: Database, today: string) {
+  const rows = await all<Registration>(
+    db,
+    registrations + " ORDER BY s.created_at DESC, s.reference DESC",
+  );
+  const headers = [
+    "Registration reference",
+    "Registration date (UTC)",
+    "First name",
+    "Last name",
+    "Email address",
+    "Dog, pack or Pondo Dogs Family",
+    "Profile ID",
+    "Sponsorship type",
+    "Monthly contribution (EUR)",
+    "Gift recipient",
+    "Gift duration (months)",
+    "Total gift contribution (EUR)",
+    "Payment confirmation status",
+    "Sponsorship status",
+    "Start date",
+    "Expiry date",
+    "Certificate issuance status",
+    "Certificate issuance date",
+    "Public name consent",
+    "Public display name",
+    "Preferred language",
+  ];
+  const csv = [headers.map(csvCell).join(",")];
+  const amount = (cents: number | null) => (cents === null ? "" : (cents / 100).toFixed(2));
+  for (const row of rows) {
+    const details = privateDetails(row);
+    const monthly = monthlyContribution(row, details);
+    const kind = row.kind ?? details.sponsorshipType;
+    const months = row.gift_months ?? details.giftDurationMonths;
+    const gift = kind === "gift";
+    const total =
+      gift && monthly !== null && typeof months === "number"
+        ? monthly * months
+        : gift && typeof details.totalPaymentCents === "number"
+          ? details.totalPaymentCents
+          : null;
+    csv.push(
+      [
+        row.reference,
+        new Date(row.created_at).toISOString(),
+        details.firstName,
+        details.lastName,
+        details.email,
+        profileName(row, details),
+        row.profile_id ?? details.profileId,
+        kind,
+        amount(monthly),
+        gift ? details.giftRecipientName : "",
+        gift ? months : "",
+        amount(total),
+        row.confirmed_on ? "Confirmed" : "Unconfirmed",
+        state(row, today),
+        row.starts_on,
+        row.ends_on,
+        certificateStatus(row),
+        row.certificate_issued_on,
+        typeof details.publicNameConsent === "boolean"
+          ? details.publicNameConsent
+            ? "Yes"
+            : "No"
+          : "",
+        details.publicDisplayName,
+        details.language,
+      ]
+        .map(csvCell)
+        .join(","),
+    );
+  }
+  return new Response("\uFEFF" + csv.join("\r\n") + "\r\n", {
+    headers: {
+      ...privateHeaders,
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="pondo-dogs-sponsorships-${today}.csv"`,
+    },
+  });
+}
+
+function confirmDeletion(row: Registration) {
+  const details = privateDetails(row);
+  return page(
+    "Delete registration",
+    `<dialog open aria-labelledby="delete-heading" class="delete-dialog">
+    <h2 id="delete-heading">Permanently delete ${h(row.reference)}?</h2>
+    <dl><dt>Sponsor</dt><dd>${h(sponsorName(details) || "—")}</dd>
+    <dt>Profile</dt><dd>${h(profileName(row, details) ?? "—")}</dd></dl>
+    <p>This permanently deletes the registration, associated sponsorship and certificate record.</p>
+    ${state(row, date()) === "Active" ? "<p>This removes its contribution from the funding statistics and public funding progress, and removes any published sponsor name.</p>" : ""}
+    <p>Manage any external recurring payment or refund separately with the payment provider.</p>
+    <form method="post" action="${ADMIN}">
+      <input type="hidden" name="action" value="delete">
+      <input type="hidden" name="reference" value="${h(row.reference)}">
+      <input type="hidden" name="revision" value="${row.revision ?? 0}">
+      <label class="check"><input type="checkbox" name="confirmed" value="yes" required> I understand that deletion is permanent</label>
+      <button class="danger">Permanently delete registration</button>
+      <a href="${ADMIN}?reference=${h(row.reference)}">Keep registration</a>
+    </form></dialog>`,
+  );
+}
+
+async function deleteRegistration(db: Database, values: URLSearchParams) {
+  const reference = fields(values, "reference");
+  const revision = fields(values, "revision");
+  requireInput(
+    REFERENCE.test(reference) && integer(revision, 0, 999999999) && checked(values, "confirmed"),
+    "Confirm permanent deletion of the selected registration.",
+  );
+  // D1 batch runs in one transaction. A changed revision leaves the child in place
+  // and prevents the parent delete. Certificate metadata lives on the child row.
+  const [, removed] = await db.batch<{ reference: string }>([
+    db
+      .prepare("DELETE FROM sponsorship_records WHERE reference = ? AND revision = ?")
+      .bind(reference, Number(revision)),
+    db
+      .prepare(
+        `DELETE FROM sponsorship_submissions WHERE reference = ?
+      AND NOT EXISTS (SELECT 1 FROM sponsorship_records WHERE reference = sponsorship_submissions.reference)
+      RETURNING reference`,
+      )
+      .bind(reference),
+  ]);
+  return removed.results.length
+    ? redirect("?deleted=1")
+    : page(
+        "Registration changed",
+        `<p>Open the current registration before deleting it.</p>
+      <p><a href="${ADMIN}?reference=${h(reference)}">Open registration</a></p>`,
+        409,
+      );
 }
 
 function showImport() {
@@ -519,6 +757,7 @@ async function importRegistration(db: Database, values: URLSearchParams, actor: 
 }
 
 async function writeAdmin(db: Database, values: URLSearchParams, actor: string) {
+  if (fields(values, "action") === "delete") return deleteRegistration(db, values);
   if (fields(values, "action") === "record") return updateRecord(db, values, actor, date());
   if (fields(values, "action") === "import") return importRegistration(db, values, actor);
   requireInput(fields(values, "action") === "profile", "Unknown action.");
@@ -642,10 +881,13 @@ export async function handleSponsorshipAdmin(
       return actor ? await writeAdmin(db, values, actor) : page("Access denied", "", 403, false);
     }
     if (!actor) return signIn();
+    const today = date();
+    if (url.searchParams.has("export")) return await exportRegistrations(db, today);
     if (url.searchParams.has("import")) return showImport();
     if (url.searchParams.has("profiles"))
       return showProfiles(await profiles(db), url.searchParams.get("profile"));
-    const reference = url.searchParams.get("reference");
+    const deletion = url.searchParams.get("delete");
+    const reference = deletion ?? url.searchParams.get("reference");
     if (reference) {
       const row =
         REFERENCE.test(reference) &&
@@ -654,7 +896,9 @@ export async function handleSponsorshipAdmin(
           .bind(reference)
           .first<Registration>());
       return row
-        ? showRegistration(row, await profiles(db))
+        ? deletion
+          ? confirmDeletion(row)
+          : showRegistration(row, await profiles(db))
         : page("Registration not found", "", 404);
     }
     const cursor = url.searchParams.get("before");
@@ -672,19 +916,27 @@ export async function handleSponsorshipAdmin(
         (PAGE_SIZE + 1),
       ...(where && cursor ? [cursor] : []),
     );
-    const today = date();
+    const summary = await fundingSummary(db, today);
+    if (!summary) throw new Error("Missing funding summary");
     return page(
       "Sponsorship registrations",
-      `<p><a href="${ADMIN}?import=1">Enter a historical registration</a></p><section class="scroll"><table><thead><tr><th>Reference</th><th>Received (UTC)</th><th>Profile</th><th>Status</th><th>Certificate</th></tr></thead><tbody>${rows
+      (url.searchParams.get("deleted") === "1"
+        ? '<p role="status">Registration permanently deleted.</p>'
+        : "") +
+        showFunding(summary) +
+        `<div class="actions"><a href="${ADMIN}?import=1">Enter a historical registration</a>
+      <a class="button" href="${ADMIN}?export=csv">Export CSV</a></div>
+      <section class="scroll" tabindex="0" aria-label="Sponsorship registrations"><table><thead><tr><th>Reference</th><th>Received (UTC)</th><th>Sponsor</th><th>Profile</th><th>Monthly contribution</th><th>Status</th><th>Certificate</th></tr></thead><tbody>${rows
         .slice(0, PAGE_SIZE)
-        .map(
-          (row) =>
-            `<tr><td><a href="${ADMIN}?reference=${h(row.reference)}">${h(row.reference)}</a></td>
-      <td>${h(new Date(row.created_at).toISOString().slice(0, 10))}</td><td>${h(row.profile_id ?? privateDetails(row).profileId ?? "—")}</td>
-      <td>${h(state(row, today))}</td><td>${row.certificate_issued_on ? "Issued" : row.confirmed_on ? "Outstanding" : "—"}</td></tr>`,
-        )
-        .join("")}
-      </tbody></table>${rows.length ? "" : "<p>No registrations.</p>"}</section>
+        .map((row) => {
+          const details = privateDetails(row);
+          const monthly = monthlyContribution(row, details);
+          return `<tr><td><a href="${ADMIN}?reference=${h(row.reference)}">${h(row.reference)}</a></td>
+          <td>${h(new Date(row.created_at).toISOString().slice(0, 10))}</td><td>${h(sponsorName(details) || "—")}</td>
+          <td>${h(profileName(row, details) ?? "—")}</td><td>${monthly === null ? "—" : euro(monthly)}</td>
+          <td>${h(state(row, today))}</td><td>${h(certificateStatus(row) || "—")}</td></tr>`;
+        })
+        .join("")}</tbody></table>${rows.length ? "" : "<p>No registrations.</p>"}</section>
       ${rows.length > PAGE_SIZE ? `<a href="${ADMIN}?before=${h(rows[PAGE_SIZE - 1].reference)}">Older registrations</a>` : ""}`,
     );
   } catch (error) {
