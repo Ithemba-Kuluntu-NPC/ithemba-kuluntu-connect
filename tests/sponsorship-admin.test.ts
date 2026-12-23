@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { hmac } from "../src/lib/stripe-security.server.ts";
@@ -44,6 +44,18 @@ async function setup(t: TestContext) {
   const env = {
     ...config,
     DONATIONS_DB: {
+      async batch<T>(statements: { all<U>(): Promise<{ results: U[] }> }[]) {
+        sqlite.exec("BEGIN");
+        try {
+          const results = [];
+          for (const stmt of statements) results.push(await stmt.all<T>());
+          sqlite.exec("COMMIT");
+          return results;
+        } catch (error) {
+          sqlite.exec("ROLLBACK");
+          throw error;
+        }
+      },
       prepare(sql: string) {
         const query = sqlite.prepare(sql);
         // SQLite named ?1 parameters are supplied as an object by node:sqlite.
@@ -310,4 +322,168 @@ test("staff can import historical details without confirming payment", async (t)
   assert.equal(imported.status, 303);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS total FROM sponsorship_records").get()?.total, 0);
   assert.deepEqual((await (await publicStatus()).json()).profiles, []);
+});
+
+test("overview calculates private funding and displays registered sponsor names and actual contributions", async (t) => {
+  const { admin, post, sqlite, insert, publicStatus } = await setup(t);
+  for (const [id, label, kind, target] of [
+    ["dog-a", "White Dog", "dog", "3000"],
+    ["dog-b", "Puppy Pack", "pack", "7000"],
+    ["family", "Pondo Dogs Family", "family", "1000"],
+    ["dog-c", "Unfunded Dog", "dog", "2000"],
+  ]) {
+    assert.equal((await post({ ...profile, id, label, kind, target })).status, 303);
+  }
+  const create = async (number: number, overrides: Record<string, string>) => {
+    const reference = "MPD-" + String(number).padStart(16, "0");
+    insert(reference, true, "Published Alias");
+    sqlite
+      .prepare(
+        "UPDATE sponsorship_submissions SET registration_json = json_set(registration_json, '$.firstName', 'Redacted', '$.lastName', 'Sponsor', '$.email', 'redacted@example.invalid') WHERE reference = ?",
+      )
+      .run(reference);
+    assert.equal((await post({ ...record, reference, ...overrides })).status, 303);
+    return reference;
+  };
+  const today = new Date().toISOString().slice(0, 10);
+  await create(21, { profile: "dog-a", monthly: "4500", publish: "yes", certificate: "yes" });
+  await create(22, { profile: "dog-b", monthly: "2000", kind: "gift", months: "2", start: today });
+  await create(23, { profile: "family", monthly: "1000" });
+  await create(24, {
+    profile: "dog-c",
+    monthly: "2200",
+    kind: "gift",
+    months: "1",
+    start: "2020-01-01",
+  });
+  await create(25, { profile: "dog-c", monthly: "2200", start: "2099-01-01" });
+  await create(26, { profile: "dog-c", monthly: "2200", cancel: "yes" });
+  sqlite
+    .prepare(
+      "INSERT INTO sponsorship_submissions VALUES (?, ?, 'fingerprint', 'accepted', ?, NULL)",
+    )
+    .run(crypto.randomUUID(), "MPD-0000000000000027", Date.now());
+  const dashboard = await admin();
+  const html = await dashboard.text();
+  assert.equal(dashboard.status, 200);
+  assert.match(html, /€120\.00.*Total monthly funding target/);
+  assert.match(html, /€65\.00.*Confirmed monthly funding/);
+  assert.match(html, /€70\.00.*Remaining monthly funding required/);
+  assert.match(html, /<strong>3<\/strong><span>Active sponsorships/);
+  assert.match(html, /41\.66%/);
+  assert.match(html, /1 of 3<\/strong> dog and pack profiles fully funded/);
+  assert.match(html, /<strong>1<\/strong> registrations awaiting payment/);
+  assert.match(html, /<strong>2<\/strong> active sponsorships with outstanding certificates/);
+  assert.match(html, /€10\.00<\/strong> Family unrestricted monthly support/);
+  assert.match(html, /Redacted Sponsor<\/td>[\s\S]*?White Dog<\/td><td>€45\.00/);
+  assert.doesNotMatch(html, /Published Alias/);
+  const payload = await (await publicStatus()).json();
+  assert.deepEqual(
+    payload.profiles.map(
+      ({ profileId, fundedCents }: { profileId: string; fundedCents: number }) => [
+        profileId,
+        fundedCents,
+      ],
+    ),
+    [
+      ["dog-a", 4500],
+      ["dog-b", 2000],
+      ["dog-c", 0],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(payload), /Redacted|Funding overview|Family/);
+  if (process.env.PONDO_SCREENSHOT_HTML) writeFileSync(process.env.PONDO_SCREENSHOT_HTML, html);
+});
+
+test("deletion requires staff, origin and confirmation, rolls back on failure and removes funding", async (t) => {
+  const { admin, post, sqlite, insert, publicStatus } = await setup(t);
+  insert(ref, true, "Visible Alias");
+  assert.equal((await post(profile)).status, 303);
+  assert.equal((await post({ ...record, publish: "yes", certificate: "yes" })).status, 303);
+  const deletion = { action: "delete", reference: ref, revision: "1", confirmed: "yes" };
+  assert.match(
+    await (await admin(undefined, url + "?delete=" + ref)).text(),
+    /Permanently delete[\s\S]*?Jo Private[\s\S]*?Example Dog[\s\S]*?public funding progress/,
+  );
+  assert.equal((await post(deletion, site, "")).status, 403);
+  assert.equal((await post(deletion, "https://other.example")).status, 403);
+  assert.equal((await post({ ...deletion, confirmed: "" })).status, 400);
+  assert.equal((await post({ ...deletion, revision: "0" })).status, 409);
+  sqlite.exec(
+    "CREATE TRIGGER fail_delete BEFORE DELETE ON sponsorship_submissions BEGIN SELECT RAISE(ABORT, 'test only'); END",
+  );
+  assert.equal((await post(deletion)).status, 503);
+  assert.equal((await (await publicStatus()).json()).profiles[0].fundedCents, 1500);
+  sqlite.exec("DROP TRIGGER fail_delete");
+  const historical = "MPD-0000000000000009";
+  sqlite
+    .prepare(
+      "INSERT INTO sponsorship_submissions VALUES (?, ?, 'fingerprint', 'accepted', ?, NULL)",
+    )
+    .run(crypto.randomUUID(), historical, Date.now());
+  const response = await post(deletion);
+  assert.equal(response.status, 303);
+  assert.match(
+    await (await admin(undefined, site + response.headers.get("Location"))).text(),
+    /Registration permanently deleted/,
+  );
+  assert.equal((await admin(undefined, url + "?reference=" + ref)).status, 404);
+  const current = (await (await publicStatus()).json()).profiles[0];
+  assert.equal(current.fundedCents, 0);
+  assert.deepEqual(current.sponsorNames, []);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM sponsorship_auth_sessions").get()?.n, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM sponsorship_submissions").get()?.n, 1);
+  assert.equal((await post({ ...deletion, reference: historical, revision: "0" })).status, 303);
+});
+
+test("CSV export is private, BOM-prefixed, escaped and includes historical and managed data", async (t) => {
+  const { admin, post, sqlite, insert } = await setup(t);
+  insert(ref, true, "Alias");
+  sqlite
+    .prepare("UPDATE sponsorship_submissions SET registration_json = ? WHERE reference = ?")
+    .run(
+      JSON.stringify({
+        firstName: " =1+1",
+        lastName: 'Doe, "Jane"',
+        email: "example@example.invalid",
+        giftRecipientName: "Recipient",
+        giftDurationMonths: 2,
+        totalPaymentCents: 2000,
+        publicNameConsent: true,
+        publicDisplayName: "Alias",
+        language: "de",
+      }),
+      ref,
+    );
+  assert.equal((await post(profile)).status, 303);
+  assert.equal(
+    (await post({ ...record, kind: "gift", months: "2", certificate: "yes" })).status,
+    303,
+  );
+  sqlite
+    .prepare(
+      "INSERT INTO sponsorship_submissions VALUES (?, ?, 'fingerprint', 'accepted', ?, NULL)",
+    )
+    .run(crypto.randomUUID(), "MPD-0000000000000008", Date.now());
+  const path = url + "?export=csv";
+  const anonymous = await admin("", path);
+  assert.match(await anonymous.text(), /Send sign-in code/);
+  assert.equal(anonymous.headers.get("Content-Disposition"), null);
+  const response = await admin(undefined, path);
+  assert.match(
+    response.headers.get("Content-Disposition") ?? "",
+    /pondo-dogs-sponsorships-\d{4}-\d\d-\d\d\.csv/,
+  );
+  assert.match(response.headers.get("Cache-Control") ?? "", /no-store/);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 3)], [239, 187, 191]);
+  const csv = new TextDecoder().decode(bytes);
+  assert.match(csv, /"' =1\+1","Doe, ""Jane""","example@example\.invalid"/);
+  assert.match(
+    csv,
+    /"Example Dog","existing-dog","gift","15\.00","Recipient","2","30\.00","Confirmed","Expired"/,
+  );
+  assert.match(csv, /"Issued","\d{4}-\d\d-\d\d","Yes","Alias","de"/);
+  assert.match(csv, /"MPD-0000000000000008","[^"]+","",""/);
+  assert.doesNotMatch(csv, /fingerprint|mock-key|token_hash|staff@example.com/);
 });
