@@ -125,10 +125,13 @@ export async function handleSponsorshipStatus(request: Request, env: Env | undef
     const db = env?.DONATIONS_DB;
     if (!db) throw new Error();
     // One database snapshot for both profile configuration and active sponsorships.
-    const rows = await all<Profile & { monthly_cents: number | null; public_name: string | null }>(
+    const rows = await all<
+      Profile & { monthly_cents: number | null; sponsor_email: unknown; public_name: unknown }
+    >(
       db,
       `
       SELECT p.*, r.monthly_cents,
+        json_extract(s.registration_json, '$.email') AS sponsor_email,
         CASE WHEN r.publish_name = 1 AND json_type(s.registration_json, '$.publicNameConsent') = 'true'
         THEN json_extract(s.registration_json, '$.publicDisplayName') END AS public_name
       FROM sponsorship_profiles p
@@ -147,20 +150,26 @@ export async function handleSponsorshipStatus(request: Request, env: Env | undef
         remainingCents: number;
         fundingPercent: number;
         available: boolean;
-        sponsorNames: string[];
+        sponsors: Map<string, string | null>;
       }
     >();
     for (const row of rows) {
       const previous = result.get(row.id);
       const fundedCents = (previous?.fundedCents ?? 0) + (row.monthly_cents ?? 0);
       const remainingCents = Math.max(0, row.target_cents - fundedCents);
-      const names = previous?.sponsorNames ?? [];
-      if (
-        typeof row.public_name === "string" &&
-        validDisplayName(row.public_name) &&
-        !names.includes(row.public_name)
-      )
-        names.push(row.public_name);
+      const sponsors = previous?.sponsors ?? new Map<string, string | null>();
+      const email =
+        typeof row.sponsor_email === "string" ? row.sponsor_email.trim().toLowerCase() : "";
+      // A registration without a reliable identity contributes funding but cannot establish a distinct person.
+      if (validEmail(email)) {
+        const name =
+          typeof row.public_name === "string" && validDisplayName(row.public_name)
+            ? row.public_name
+            : null;
+        const previousName = sponsors.get(email);
+        // A name is public only when all active records for this sponsor agree and allow publication.
+        sponsors.set(email, previousName === undefined || previousName === name ? name : null);
+      }
       result.set(row.id, {
         profileId: row.id,
         targetCents: row.target_cents,
@@ -170,10 +179,19 @@ export async function handleSponsorshipStatus(request: Request, env: Env | undef
         available: Boolean(
           row.accepts_sponsors && (row.availability === "open" || remainingCents > 0),
         ),
-        sponsorNames: names,
+        sponsors,
       });
     }
-    return Response.json({ currency: "EUR", profiles: [...result.values()] }, { headers });
+    const publicProfiles = [...result.values()].map(({ sponsors, ...profile }) => {
+      const sponsorNames = [...sponsors.values()].filter((name): name is string => name !== null);
+      return {
+        ...profile,
+        sponsorNames,
+        sponsorCount: sponsors.size,
+        anonymousSponsorCount: sponsors.size - sponsorNames.length,
+      };
+    });
+    return Response.json({ currency: "EUR", profiles: publicProfiles }, { headers });
   } catch {
     return Response.json({ error: "service" }, { status: 503, headers });
   }
@@ -926,7 +944,7 @@ export async function handleSponsorshipAdmin(
         showFunding(summary) +
         `<div class="actions"><a href="${ADMIN}?import=1">Enter a historical registration</a>
       <a class="button" href="${ADMIN}?export=csv">Export CSV</a></div>
-      <section class="scroll" tabindex="0" aria-label="Sponsorship registrations"><table><thead><tr><th>Reference</th><th>Received (UTC)</th><th>Sponsor</th><th>Profile</th><th>Monthly contribution</th><th>Status</th><th>Certificate</th></tr></thead><tbody>${rows
+      <section class="scroll" tabindex="0" aria-label="Sponsorship registrations"><table><thead><tr><th>Reference</th><th>Received (UTC)</th><th>Sponsor</th><th>Profile</th><th>Monthly contribution (EUR)</th><th>Status</th><th>Certificate</th></tr></thead><tbody>${rows
         .slice(0, PAGE_SIZE)
         .map((row) => {
           const details = privateDetails(row);

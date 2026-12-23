@@ -256,6 +256,8 @@ test("manual payment, partial funding, expiry, cancellation, certificate and sta
     fundingPercent: 50,
     available: true,
     sponsorNames: ["Jo"],
+    sponsorCount: 1,
+    anonymousSponsorCount: 0,
   });
   assert.equal((await post({ ...record, monthly: "3000" })).status, 409);
   assert.equal(
@@ -486,4 +488,119 @@ test("CSV export is private, BOM-prefixed, escaped and includes historical and m
   assert.match(csv, /"Issued","\d{4}-\d\d-\d\d","Yes","Alias","de"/);
   assert.match(csv, /"MPD-0000000000000008","[^"]+","",""/);
   assert.doesNotMatch(csv, /fingerprint|mock-key|token_hash|staff@example.com/);
+});
+
+test("V8.4 sponsor counts resolve identity and consent per active profile without exposing private data", async (t) => {
+  const { sqlite, post, publicStatus } = await setup(t);
+  for (const id of ["lot-pup", "second-pack", "empty-pack", "family"]) {
+    assert.equal(
+      (await post({ ...profile, id, target: "9000", kind: id === "family" ? "family" : "pack" }))
+        .status,
+      303,
+    );
+  }
+  async function register(
+    number: number,
+    email: string | null,
+    name: string,
+    publish: boolean,
+    overrides: Record<string, string> = {},
+  ) {
+    const reference = "MPD-" + String(number).padStart(16, "0");
+    const data =
+      email === null
+        ? null
+        : JSON.stringify({
+            email,
+            firstName: "PrivateName",
+            publicDisplayName: name,
+            publicNameConsent: true,
+          });
+    sqlite
+      .prepare("INSERT INTO sponsorship_submissions VALUES (?, ?, 'fingerprint', 'accepted', ?, ?)")
+      .run(crypto.randomUUID(), reference, Date.now(), data);
+    assert.equal(
+      (
+        await post({
+          ...record,
+          reference,
+          profile: "lot-pup",
+          ...(publish ? { publish: "yes" } : {}),
+          ...overrides,
+        })
+      ).status,
+      303,
+    );
+    return reference;
+  }
+  await register(30, " SAME@example.invalid ", "Shared", true);
+  const duplicate = await register(31, "same@example.invalid", "Shared", true);
+  await register(32, "different@example.invalid", "Shared", true);
+  await register(33, "hidden@example.invalid", "Hidden Alias", false);
+  await register(34, "invalid@example.invalid", "123", false);
+  await register(35, null, "", false);
+  await register(36, "future@example.invalid", "Future", true, { start: "2099-01-01" });
+  await register(37, "expired@example.invalid", "Expired", true, { kind: "gift", months: "1" });
+  await register(38, "same@example.invalid", "Shared", true, {
+    profile: "second-pack",
+    kind: "gift",
+    months: "1",
+    start: new Date().toISOString().slice(0, 10),
+  });
+  await register(39, "family@example.invalid", "Family Name", true, { profile: "family" });
+  await register(40, "cancelled@example.invalid", "Cancelled", true, { cancel: "yes" });
+  const read = async () => {
+    const response = await publicStatus();
+    assert.equal(response.status, 200);
+    const json = await response.text();
+    assert.doesNotMatch(
+      json,
+      /@|PrivateName|MPD-|Hidden Alias|Family Name|Future|Expired|Cancelled/,
+    );
+    const rows = JSON.parse(json).profiles;
+    for (const row of rows) {
+      assert.ok(Number.isInteger(row.sponsorCount) && Number.isInteger(row.anonymousSponsorCount));
+      assert.equal(row.sponsorCount, row.sponsorNames.length + row.anonymousSponsorCount);
+    }
+    return new Map(rows.map((row) => [row.profileId, row]));
+  };
+  let rows = await read();
+  const { sponsorNames, sponsorCount, anonymousSponsorCount, fundedCents, fundingPercent } =
+    rows.get("lot-pup") as Record<string, unknown>;
+  assert.deepEqual(
+    { sponsorNames, sponsorCount, anonymousSponsorCount, fundedCents, fundingPercent },
+    {
+      sponsorNames: ["Shared", "Shared"],
+      sponsorCount: 4,
+      anonymousSponsorCount: 2,
+      fundedCents: 9000,
+      fundingPercent: 100,
+    },
+  );
+  assert.equal(rows.has("family"), false);
+  assert.equal((rows.get("second-pack") as { sponsorCount: number }).sponsorCount, 1);
+  assert.equal((rows.get("empty-pack") as { sponsorCount: number }).sponsorCount, 0);
+  sqlite
+    .prepare(
+      "UPDATE sponsorship_submissions SET registration_json = json_set(registration_json, '$.publicDisplayName', 'New Label') WHERE reference = ?",
+    )
+    .run(duplicate);
+  assert.deepEqual(((await read()).get("lot-pup") as { sponsorNames: string[] }).sponsorNames, [
+    "Shared",
+  ]);
+  sqlite
+    .prepare(
+      "UPDATE sponsorship_submissions SET registration_json = json_set(registration_json, '$.publicDisplayName', 'Shared', '$.publicNameConsent', json('false')) WHERE reference = ?",
+    )
+    .run(duplicate);
+  rows = await read();
+  assert.equal((rows.get("lot-pup") as { anonymousSponsorCount: number }).anonymousSponsorCount, 3);
+  assert.equal(
+    (await post({ action: "delete", reference: duplicate, revision: "1", confirmed: "yes" }))
+      .status,
+    303,
+  );
+  const after = (await read()).get("lot-pup") as { sponsorNames: string[]; fundedCents: number };
+  assert.deepEqual(after.sponsorNames, ["Shared", "Shared"]);
+  assert.equal(after.fundedCents, 7500);
 });

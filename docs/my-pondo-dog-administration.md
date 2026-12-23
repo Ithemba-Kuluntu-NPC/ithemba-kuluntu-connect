@@ -62,7 +62,9 @@ funding is visible only in administration.
       "remainingCents": 1500,
       "fundingPercent": 50,
       "available": true,
-      "sponsorNames": ["Jo"]
+      "sponsorNames": ["Jo"],
+      "sponsorCount": 2,
+      "anonymousSponsorCount": 1
     }
   ]
 }
@@ -77,3 +79,9 @@ verifying their setup. For an unavailable API (`503`, network failure), retain
 the last known display or mark live status unavailable. No registration
 references, contact details, gift recipients or certificate information are
 included. The existing POST registration contract is unchanged.
+
+The public API groups active registrations by normalized registered email within each
+profile. An active historical record without a reliable email still contributes funding
+but is excluded from the distinct counts. If any active record for a sponsor withholds
+publication or disagrees on the display name, the sponsor is anonymous. The length of
+`sponsorNames` plus `anonymousSponsorCount` always equals `sponsorCount`.
